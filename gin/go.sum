@@ -1,5 +1,5 @@
-github.com/bsv-blockchain/go-sdk v1.7.12 h1:vHSCmVfRS9A37WQhB2rt1XNXxjdyxyEvezTWYrV67Xo=
-github.com/bsv-blockchain/go-sdk v1.7.12/go.mod h1:SWSL3PVX9LhH8/z4est2yq41PESE28jPS2pxA4osxaw=
+github.com/bsv-blockchain/go-sdk v1.7.13 h1:J63RvASmbc3Qw18VcWPUrcXS7EaekQlNNyE6f+ji0aY=
+github.com/bsv-blockchain/go-sdk v1.7.13/go.mod h1:9PMKJbcFWzVvA0yYXMubePuqEIwCozCjAPYTxqHCDoQ=
 github.com/bytedance/gopkg v0.1.4 h1:oZnQwnX82KAIWb7033bEwtxvTqXcYMxDBaQxo5JJHWM=
 github.com/bytedance/gopkg v0.1.4/go.mod h1:v1zWfPm21Fb+OsyXN2VAHdL6TBb2L88anLQgdyje6R4=
 github.com/bytedance/sonic v1.16.0 h1:puri8XAtl1iWvIEPbrzEn1lJ+wFF4ra1GN+lt1Y97go=
