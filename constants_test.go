@@ -1,52 +1,46 @@
-package pay402
+package pay402_test
 
 import (
 	"strings"
 	"testing"
 
+	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/stretchr/testify/assert"
+
+	pay402 "github.com/bsv-blockchain/go-402-pay"
 )
 
-func TestHeaderPrefix(t *testing.T) {
-	assert.Equal(t, "x-bsv-", HeaderPrefix)
-}
+// TestHeaderNamesShareProtocolPrefix verifies every header is a lowercase x-bsv-* name (wire compatibility).
+func TestHeaderNamesShareProtocolPrefix(t *testing.T) {
+	t.Parallel()
 
-func TestDefaultPaymentWindowMs(t *testing.T) {
-	assert.Equal(t, 30_000, DefaultPaymentWindowMs)
-}
-
-func TestBRC29ProtocolID(t *testing.T) {
-	assert.Equal(t, 2, int(BRC29ProtocolID.SecurityLevel))
-	assert.Equal(t, "3241645161d8", BRC29ProtocolID.Protocol)
-}
-
-func TestAllHeadersHavePrefix(t *testing.T) {
 	headers := []string{
-		HeaderSats, HeaderServer,
-		HeaderBeef, HeaderSender, HeaderNonce, HeaderTime, HeaderVout,
+		pay402.HeaderSats, pay402.HeaderServer, pay402.HeaderBeef, pay402.HeaderSender,
+		pay402.HeaderNonce, pay402.HeaderTime, pay402.HeaderVout,
 	}
+
 	for _, h := range headers {
-		assert.True(t, strings.HasPrefix(h, HeaderPrefix), "header %q should start with %q", h, HeaderPrefix)
+		assert.True(t, strings.HasPrefix(h, pay402.HeaderPrefix), h)
+		assert.Equal(t, strings.ToLower(h), h)
 	}
 }
 
-func TestServerToClientHeaders(t *testing.T) {
-	assert.Equal(t, "x-bsv-sats", HeaderSats)
-	assert.Equal(t, "x-bsv-server", HeaderServer)
+// TestBRC29ProtocolMatchesSpecification verifies the BRC-29 protocol identifier.
+func TestBRC29ProtocolMatchesSpecification(t *testing.T) {
+	t.Parallel()
+
+	p := pay402.BRC29Protocol()
+
+	assert.Equal(t, wallet.SecurityLevelEveryAppAndCounterparty, p.SecurityLevel)
+	assert.Equal(t, "3241645161d8", p.Protocol)
 }
 
-func TestClientToServerHeaders(t *testing.T) {
-	assert.Equal(t, "x-bsv-beef", HeaderBeef)
-	assert.Equal(t, "x-bsv-sender", HeaderSender)
-	assert.Equal(t, "x-bsv-nonce", HeaderNonce)
-	assert.Equal(t, "x-bsv-time", HeaderTime)
-	assert.Equal(t, "x-bsv-vout", HeaderVout)
-}
+// TestBRC29ProtocolReturnsIndependentCopies verifies callers cannot mutate shared state.
+func TestBRC29ProtocolReturnsIndependentCopies(t *testing.T) {
+	t.Parallel()
 
-func TestHeaderCount(t *testing.T) {
-	all := []string{
-		HeaderSats, HeaderServer,
-		HeaderBeef, HeaderSender, HeaderNonce, HeaderTime, HeaderVout,
-	}
-	assert.Len(t, all, 7)
+	p := pay402.BRC29Protocol()
+	p.Protocol = "mutated"
+
+	assert.Equal(t, "3241645161d8", pay402.BRC29Protocol().Protocol)
 }

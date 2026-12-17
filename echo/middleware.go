@@ -1,140 +1,65 @@
-// Package pay402echo provides BRC-121 payment middleware for the Echo web framework.
-//
-// Usage:
-//
-//	import pay402echo "github.com/bsv-blockchain/go-402-pay/echo"
-//
-//	e.Use(pay402echo.PaymentMiddleware(pay402echo.Options{
-//	    Wallet:         myWallet,
-//	    CalculatePrice: func(path string) int { return 100 },
-//	}))
-//
-//	e.GET("/paid", func(c echo.Context) error {
-//	    result, price, ok := pay402echo.PaymentFromContext(c)
-//	    // ...
-//	    return nil
-//	})
 package pay402echo
 
 import (
-	"context"
-	"log/slog"
-	"net/http"
-	"strconv"
+	"github.com/labstack/echo/v5"
 
 	pay402 "github.com/bsv-blockchain/go-402-pay"
-	"github.com/bsv-blockchain/go-sdk/wallet"
-	"github.com/labstack/echo/v4"
 )
 
-// paymentContextKey is the key used to store the payment value in echo.Context.
-const paymentContextKey = "pay402_payment"
-
-type contextValue struct {
-	result *pay402.PaymentResult
-	price  int
-}
-
-// Options configures the Echo payment middleware.
-type Options struct {
-	// Wallet is the server's wallet instance.
-	Wallet wallet.Interface
-	// CalculatePrice returns the price in satoshis for a request path.
-	// Return 0 to allow the request through without payment.
-	CalculatePrice func(path string) int
-	// PaymentWindowMs overrides the default timestamp freshness window.
-	// Defaults to pay402.DefaultPaymentWindowMs (30 seconds).
-	PaymentWindowMs int
-	// Logger is used for payment accept/reject log lines.
-	// Defaults to slog.Default().
-	Logger *slog.Logger
-}
-
-// PaymentMiddleware returns an Echo MiddlewareFunc that enforces BRC-121 payment
-// on requests where CalculatePrice returns a non-zero value.
-func PaymentMiddleware(opts Options) echo.MiddlewareFunc {
-	log := opts.Logger
-	if log == nil {
-		log = slog.Default()
+// Middleware returns Echo middleware that enforces BRC-121 payments with pw.
+//
+// This function performs the following steps for each request:
+// - Evaluates the request path and payment headers with pw
+// - Free: calls the next handler
+// - Paid: stores the payment in the request context and calls the next handler
+// - Payment required: responds 402 with the x-bsv-sats and x-bsv-server headers
+// - Error: returns echo.ErrInternalServerError wrapping the cause
+//
+// Parameters:
+// - pw: the paywall that prices and validates requests; must not be nil
+//
+// Returns:
+// - echo.MiddlewareFunc: middleware for Echo.Use or a route group
+//
+// Notes:
+// - Middleware panics if pw is nil, since that is a programming error caught at startup.
+func Middleware(pw *pay402.Paywall) echo.MiddlewareFunc {
+	if pw == nil {
+		panic("pay402echo: Middleware requires a non-nil *pay402.Paywall")
 	}
-	windowMs := opts.PaymentWindowMs
-	if windowMs <= 0 {
-		windowMs = pay402.DefaultPaymentWindowMs
-	}
-
-	var identityKey string
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
-			ctx := context.Background()
+		return func(c *echo.Context) error {
+			r := c.Request()
+			d := pw.Evaluate(r.Context(), r.URL.Path, pay402.HeadersFromRequest(r))
 
-			// Lazy identity key fetch
-			if identityKey == "" {
-				res, err := opts.Wallet.GetPublicKey(ctx, wallet.GetPublicKeyArgs{IdentityKey: true}, "")
-				if err != nil {
-					log.ErrorContext(ctx, "Failed to get server identity key", "err", err)
-					return c.NoContent(http.StatusInternalServerError)
-				}
-				identityKey = res.PublicKey.ToDERHex()
-			}
-
-			price := opts.CalculatePrice(c.Request().URL.Path)
-			if price == 0 {
+			switch d.Outcome {
+			case pay402.OutcomeFree:
 				return next(c)
-			}
+			case pay402.OutcomePaid:
+				c.SetRequest(r.WithContext(pay402.NewContext(r.Context(), d.Result)))
 
-			if c.Request().Header.Get(pay402.HeaderBeef) == "" {
-				send402Echo(c, identityKey, price)
+				return next(c)
+			case pay402.OutcomePaymentRequired:
+				pay402.Send402(c.Response(), d.IdentityKey, d.Price)
+
 				return nil
+			case pay402.OutcomeError:
 			}
 
-			headers := pay402.PaymentHeaders{
-				Sender: c.Request().Header.Get(pay402.HeaderSender),
-				Beef:   c.Request().Header.Get(pay402.HeaderBeef),
-				Nonce:  c.Request().Header.Get(pay402.HeaderNonce),
-				Time:   c.Request().Header.Get(pay402.HeaderTime),
-				Vout:   c.Request().Header.Get(pay402.HeaderVout),
-			}
-
-			result, err := pay402.ValidatePaymentFromHeaders(ctx, headers, c.Request().URL.Path, opts.Wallet, price, windowMs)
-			if err != nil {
-				log.ErrorContext(ctx, "Payment rejected", "path", c.Request().URL.Path, "reason", err.Error())
-				send402Echo(c, identityKey, price)
-				return nil
-			}
-			if result == nil {
-				send402Echo(c, identityKey, price)
-				return nil
-			}
-
-			log.InfoContext(ctx, "Payment accepted",
-				"path", c.Request().URL.Path,
-				"sats", price,
-				"txid", result.TXID,
-			)
-
-			c.Set(paymentContextKey, &contextValue{result: result, price: price})
-			return next(c)
+			return echo.ErrInternalServerError.Wrap(d.Err)
 		}
 	}
 }
 
-// PaymentFromContext retrieves the payment result stored by PaymentMiddleware.
-// Returns (result, price, true) on success, or (nil, 0, false) if not present.
-func PaymentFromContext(c echo.Context) (*pay402.PaymentResult, int, bool) {
-	v := c.Get(paymentContextKey)
-	if v == nil {
-		return nil, 0, false
-	}
-	cv, ok := v.(*contextValue)
-	if !ok || cv == nil {
-		return nil, 0, false
-	}
-	return cv.result, cv.price, true
-}
-
-func send402Echo(c echo.Context, serverIdentityKey string, sats int) {
-	c.Response().Header().Set(pay402.HeaderSats, strconv.Itoa(sats))
-	c.Response().Header().Set(pay402.HeaderServer, serverIdentityKey)
-	c.Response().WriteHeader(http.StatusPaymentRequired)
+// PaymentFromContext returns the payment Middleware accepted for this request.
+//
+// Parameters:
+// - c: the Echo context of the current request
+//
+// Returns:
+// - *pay402.PaymentResult: the accepted payment, including the price charged
+// - bool: false when the request carried no accepted payment (for example a free route)
+func PaymentFromContext(c *echo.Context) (*pay402.PaymentResult, bool) {
+	return pay402.PaymentFromContext(c.Request().Context())
 }

@@ -1,203 +1,253 @@
-package pay402fiber
+package pay402fiber_test
 
 import (
-	"encoding/base64"
+	"context"
+	"errors"
 	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 	"time"
 
-	pay402 "github.com/bsv-blockchain/go-402-pay"
-	"github.com/bsv-blockchain/go-sdk/chainhash"
-	"github.com/bsv-blockchain/go-sdk/script"
-	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	pay402 "github.com/bsv-blockchain/go-402-pay"
+	pay402fiber "github.com/bsv-blockchain/go-402-pay/fiber"
+	"github.com/bsv-blockchain/go-402-pay/internal/paytest"
 )
 
-// ---------------------------------------------------------------------------
-// Helpers (mirrors server_test.go helpers, independent of the root package tests)
-// ---------------------------------------------------------------------------
+// errWalletDown simulates a wallet backend failure.
+var errWalletDown = errors.New("wallet down")
 
-func makeBEEF(t *testing.T, satoshis uint64) (beefB64 string, txid string) {
+// ctxKey marks a request context value set by an upstream middleware.
+type ctxKey struct{}
+
+// newPaywall builds a Paywall pricing /free at 0 and everything else at price.
+func newPaywall(t testing.TB, w wallet.Interface, price uint64) *pay402.Paywall {
 	t.Helper()
-	tx := transaction.NewTransaction()
-	zeroHash, err := chainhash.NewHashFromHex("0000000000000000000000000000000000000000000000000000000000000000")
-	require.NoError(t, err)
-	tx.AddInput(&transaction.TransactionInput{
-		SourceTXID:       zeroHash,
-		SourceTxOutIndex: 0xffffffff,
-		UnlockingScript:  script.NewFromBytes([]byte{0x00}),
-		SequenceNumber:   0xffffffff,
+
+	pw, err := pay402.NewPaywall(pay402.Options{
+		Wallet: w,
+		CalculatePrice: func(path string) uint64 {
+			if path == "/free" {
+				return 0
+			}
+
+			return price
+		},
+		PaymentWindow: time.Hour,
+		Logger:        slog.New(slog.DiscardHandler),
 	})
-	tx.AddOutput(&transaction.TransactionOutput{
-		Satoshis:      satoshis,
-		LockingScript: script.NewFromBytes([]byte{0x51}),
-	})
-	beef := transaction.NewBeefV2()
-	_, err = beef.MergeRawTx(tx.Bytes(), nil)
 	require.NoError(t, err)
-	beef.NewestTxID = tx.TxID()
-	beefBytes, err := beef.Bytes()
-	require.NoError(t, err)
-	return base64.StdEncoding.EncodeToString(beefBytes), tx.TxID().String()
+
+	return pw
 }
 
-func makeAcceptingWallet(t *testing.T) *wallet.TestWallet {
-	t.Helper()
-	w := wallet.NewTestWalletForRandomKey(t)
-	w.OnInternalizeAction().ReturnSuccess(&wallet.InternalizeActionResult{Accepted: true})
-	return w
-}
-
-func makeRejectingWallet(t *testing.T) *wallet.TestWallet {
-	t.Helper()
-	w := wallet.NewTestWalletForRandomKey(t)
-	w.OnInternalizeAction().ReturnSuccess(&wallet.InternalizeActionResult{Accepted: false})
-	return w
-}
-
-func validPaymentHeaders(beefB64 string) map[string]string {
-	return map[string]string{
-		pay402.HeaderSender: "03f8104e2b313136ef1b84fcd9c8aadb775beb89a8207c942b31ab89e160ba4c86",
-		pay402.HeaderBeef:   beefB64,
-		pay402.HeaderNonce:  base64.StdEncoding.EncodeToString([]byte("nonce123")),
-		pay402.HeaderTime:   strconv.FormatInt(time.Now().UnixMilli(), 10),
-		pay402.HeaderVout:   "0",
+// paymentHandler reports the payment seen by a route.
+func paymentHandler(c fiber.Ctx) error {
+	payment, ok := pay402fiber.PaymentFromContext(c)
+	if !ok {
+		return c.SendString("free")
 	}
+
+	fromCtx, _ := pay402.PaymentFromContext(c.Context())
+	same := "false"
+
+	if fromCtx == payment {
+		same = "true"
+	}
+
+	return c.SendString("paid " + payment.TXID + " same=" + same)
 }
 
-// testFiberApp creates a Fiber app with the payment middleware and a simple paid handler.
-func testFiberApp(t *testing.T, w wallet.Interface, price int) *fiber.App {
-	t.Helper()
-	app := fiber.New()
-	app.Use(PaymentMiddleware(Options{
-		Wallet:         w,
-		CalculatePrice: func(string) int { return price },
-	}))
-	app.Get("/paid", func(c *fiber.Ctx) error {
-		return c.SendString("paid content")
+// newApp mounts the middleware with /free and /paid routes; handled errors land in errs.
+func newApp(pw *pay402.Paywall, errs *[]error) *fiber.App {
+	app := fiber.New(fiber.Config{
+		ErrorHandler: func(c fiber.Ctx, err error) error {
+			if errs != nil {
+				*errs = append(*errs, err)
+			}
+
+			return fiber.DefaultErrorHandler(c, err)
+		},
 	})
-	app.Get("/free", func(c *fiber.Ctx) error {
-		return c.SendString("free content")
+
+	app.Use(func(c fiber.Ctx) error {
+		c.SetContext(context.WithValue(c.Context(), ctxKey{}, "upstream"))
+
+		return c.Next()
 	})
+	app.Use(pay402fiber.Middleware(pw))
+	app.Get("/free", paymentHandler)
+	app.Get("/paid", paymentHandler)
+
 	return app
 }
 
-func doFiberRequest(t *testing.T, app *fiber.App, path string, headers map[string]string) *httptest.ResponseRecorder {
+// result is a consumed app.Test response.
+type result struct {
+	status int
+	header http.Header
+	body   string
+}
+
+// serve sends one GET through app.Test.
+func serve(t *testing.T, app *fiber.App, path string, h pay402.PaymentHeaders) result {
 	t.Helper()
-	req := httptest.NewRequest("GET", path, nil)
-	for k, v := range headers {
-		req.Header.Set(k, v)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	if h != (pay402.PaymentHeaders{}) {
+		h.Apply(req.Header)
 	}
-	resp, err := app.Test(req, -1)
+
+	res, err := app.Test(req, fiber.TestConfig{Timeout: 0})
 	require.NoError(t, err)
-	defer resp.Body.Close()
 
-	rr := httptest.NewRecorder()
-	rr.Code = resp.StatusCode
-	for k, vals := range resp.Header {
-		for _, v := range vals {
-			rr.Header().Set(k, v)
-		}
+	defer func() { _ = res.Body.Close() }()
+
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+
+	return result{status: res.StatusCode, header: res.Header, body: string(body)}
+}
+
+// TestMiddlewarePanicsOnNilPaywall verifies misconfiguration fails at startup.
+func TestMiddlewarePanicsOnNilPaywall(t *testing.T) {
+	t.Parallel()
+
+	assert.PanicsWithValue(t, "pay402fiber: Middleware requires a non-nil *pay402.Paywall", func() {
+		pay402fiber.Middleware(nil)
+	})
+}
+
+// TestMiddleware covers the response for every paywall outcome.
+func TestMiddleware(t *testing.T) {
+	t.Parallel()
+
+	beef, txid := paytest.BEEF(t, 250)
+	payment := paytest.Headers(beef, time.Now())
+
+	tests := []struct {
+		name       string
+		wallet     func(*testing.T) wallet.Interface
+		path       string
+		headers    pay402.PaymentHeaders
+		wantStatus int
+		wantBody   string
+		wantErr    error
+	}{
+		{
+			name:       "free route",
+			wallet:     func(t *testing.T) wallet.Interface { return paytest.IdentityErrorWallet(t, errWalletDown) },
+			path:       "/free",
+			wantStatus: http.StatusOK,
+			wantBody:   "free",
+		},
+		{
+			name:       "challenge",
+			wallet:     func(t *testing.T) wallet.Interface { return paytest.AcceptingWallet(t) },
+			path:       "/paid",
+			wantStatus: http.StatusPaymentRequired,
+			wantBody:   "Payment Required",
+		},
+		{
+			name:       "paid",
+			wallet:     func(t *testing.T) wallet.Interface { return paytest.AcceptingWallet(t) },
+			path:       "/paid",
+			headers:    payment,
+			wantStatus: http.StatusOK,
+			wantBody:   "paid " + txid + " same=true",
+		},
+		{
+			name:       "replay rejected",
+			wallet:     func(t *testing.T) wallet.Interface { return paytest.RejectingWallet(t) },
+			path:       "/paid",
+			headers:    payment,
+			wantStatus: http.StatusPaymentRequired,
+			wantBody:   "Payment Required",
+		},
+		{
+			name:       "wallet failure",
+			wallet:     func(t *testing.T) wallet.Interface { return paytest.IdentityErrorWallet(t, errWalletDown) },
+			path:       "/paid",
+			wantStatus: http.StatusInternalServerError,
+			wantBody:   "Internal Server Error",
+			wantErr:    fiber.ErrInternalServerError,
+		},
 	}
-	body, _ := io.ReadAll(resp.Body)
-	rr.Body.WriteString(string(body))
-	return rr
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := tt.wallet(t)
+
+			var errs []error
+
+			res := serve(t, newApp(newPaywall(t, w, 250), &errs), tt.path, tt.headers)
+
+			assert.Equal(t, tt.wantStatus, res.status)
+			assert.Equal(t, tt.wantBody, res.body)
+
+			if tt.wantStatus == http.StatusPaymentRequired {
+				assert.Equal(t, "250", res.header.Get(pay402.HeaderSats))
+				assert.Equal(t, paytest.IdentityKey(t, w), res.header.Get(pay402.HeaderServer))
+			}
+
+			if tt.wantErr != nil {
+				require.Len(t, errs, 1)
+				require.ErrorIs(t, errs[0], tt.wantErr)
+				assert.NotContains(t, res.body, errWalletDown.Error(), "wallet errors must not reach the client")
+			}
+		})
+	}
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+// TestMiddlewareUsesRequestContext verifies wallet calls receive c.Context()
+// (with upstream values), not context.Background().
+func TestMiddlewareUsesRequestContext(t *testing.T) {
+	t.Parallel()
 
-func TestFiber_FreeContent_PassesThrough(t *testing.T) {
-	app := testFiberApp(t, wallet.NewTestWalletForRandomKey(t), 0)
-	rr := doFiberRequest(t, app, "/free", nil)
-	assert.Equal(t, 200, rr.Code)
-	assert.Equal(t, "free content", rr.Body.String())
-}
+	w := paytest.AcceptingWallet(t)
 
-func TestFiber_MissingBeef_Returns402(t *testing.T) {
-	app := testFiberApp(t, wallet.NewTestWalletForRandomKey(t), 100)
-	rr := doFiberRequest(t, app, "/paid", nil)
-	assert.Equal(t, 402, rr.Code)
-}
+	var seen any
 
-func TestFiber_MissingBeef_SetsSatsHeader(t *testing.T) {
-	app := testFiberApp(t, wallet.NewTestWalletForRandomKey(t), 250)
-	rr := doFiberRequest(t, app, "/paid", nil)
-	assert.Equal(t, "250", rr.Header().Get(pay402.HeaderSats))
-}
+	w.OnInternalizeAction().Do(func(ctx context.Context, _ wallet.InternalizeActionArgs, _ string) (*wallet.InternalizeActionResult, error) {
+		seen = ctx.Value(ctxKey{})
 
-func TestFiber_MissingBeef_SetsServerHeader(t *testing.T) {
-	app := testFiberApp(t, wallet.NewTestWalletForRandomKey(t), 100)
-	rr := doFiberRequest(t, app, "/paid", nil)
-	assert.NotEmpty(t, rr.Header().Get(pay402.HeaderServer))
-}
-
-func TestFiber_ValidPayment_Returns200(t *testing.T) {
-	w := makeAcceptingWallet(t)
-	app := testFiberApp(t, w, 100)
-	beefB64, _ := makeBEEF(t, 100)
-	rr := doFiberRequest(t, app, "/paid", validPaymentHeaders(beefB64))
-	assert.Equal(t, 200, rr.Code)
-	assert.Equal(t, "paid content", rr.Body.String())
-}
-
-func TestFiber_ValidPayment_StoresInLocals(t *testing.T) {
-	w := makeAcceptingWallet(t)
-	beefB64, _ := makeBEEF(t, 100)
-
-	app := fiber.New()
-	app.Use(PaymentMiddleware(Options{
-		Wallet:         w,
-		CalculatePrice: func(string) int { return 100 },
-	}))
-
-	var gotResult *pay402.PaymentResult
-	var gotPrice int
-	app.Get("/paid", func(c *fiber.Ctx) error {
-		gotResult, gotPrice, _ = PaymentFromContext(c)
-		return c.SendString("ok")
+		return &wallet.InternalizeActionResult{Accepted: true}, nil
 	})
 
-	req := httptest.NewRequest("GET", "/paid", nil)
-	for k, v := range validPaymentHeaders(beefB64) {
-		req.Header.Set(k, v)
-	}
-	app.Test(req, -1) //nolint:errcheck
-	require.NotNil(t, gotResult)
-	assert.Equal(t, 100, gotPrice)
+	res := serve(t, newApp(newPaywall(t, w, 100), nil), "/paid", paytest.Payment(t, 100, time.Now()))
+
+	require.Equal(t, http.StatusOK, res.status)
+	assert.Equal(t, "upstream", seen)
 }
 
-func TestFiber_ReplayAttack_Returns402(t *testing.T) {
-	w := makeRejectingWallet(t)
-	app := testFiberApp(t, w, 100)
-	beefB64, _ := makeBEEF(t, 100)
-	rr := doFiberRequest(t, app, "/paid", validPaymentHeaders(beefB64))
-	assert.Equal(t, 402, rr.Code)
-}
+// TestMiddlewareEndToEnd pays through pay402.Client against a verifying server wallet.
+func TestMiddlewareEndToEnd(t *testing.T) {
+	t.Parallel()
 
-func TestFiber_Underpayment_Returns402(t *testing.T) {
-	w := makeAcceptingWallet(t)
-	app := testFiberApp(t, w, 100)
-	beefB64, _ := makeBEEF(t, 50) // only 50 sats, need 100
-	rr := doFiberRequest(t, app, "/paid", validPaymentHeaders(beefB64))
-	assert.Equal(t, 402, rr.Code)
-}
+	srv := httptest.NewServer(adaptor.FiberApp(newApp(newPaywall(t, paytest.ReceivingWallet(t), 100), nil)))
+	t.Cleanup(srv.Close)
 
-func TestFiber_PaymentFromContext_MissingReturnsZeroValue(t *testing.T) {
-	app := fiber.New()
-	app.Get("/test", func(c *fiber.Ctx) error {
-		result, price, ok := PaymentFromContext(c)
-		assert.False(t, ok)
-		assert.Nil(t, result)
-		assert.Equal(t, 0, price)
-		return c.SendString("ok")
-	})
-	req := httptest.NewRequest("GET", "/test", nil)
-	app.Test(req, -1) //nolint:errcheck
+	client, err := pay402.NewClient(pay402.ClientOptions{Wallet: paytest.PayingWallet(t), HTTPClient: srv.Client()})
+	require.NoError(t, err)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/paid", nil)
+	require.NoError(t, err)
+
+	res, err := client.Do(req)
+	require.NoError(t, err)
+
+	defer func() { _ = res.Body.Close() }()
+
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+
+	assert.Equal(t, http.StatusOK, res.StatusCode)
+	assert.Contains(t, string(body), "paid ")
 }

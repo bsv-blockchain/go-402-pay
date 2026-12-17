@@ -1,48 +1,50 @@
-package pay402
+package pay402_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	pay402 "github.com/bsv-blockchain/go-402-pay"
 )
 
-func TestPaymentFromContext_Missing(t *testing.T) {
-	result, price, ok := PaymentFromContext(context.Background())
-	assert.False(t, ok)
-	assert.Nil(t, result)
-	assert.Equal(t, 0, price)
+// TestPaymentFromContextRoundTrip verifies NewContext stores what PaymentFromContext returns.
+func TestPaymentFromContextRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	want := &pay402.PaymentResult{SatoshisPaid: 150, Price: 100, SenderIdentityKey: "sender", TXID: "txid"}
+
+	got, ok := pay402.PaymentFromContext(pay402.NewContext(t.Context(), want))
+
+	require.True(t, ok)
+	assert.Same(t, want, got)
 }
 
-func TestPaymentFromContext_RoundTrip(t *testing.T) {
-	want := &PaymentResult{
-		SatoshisPaid:      100,
-		SenderIdentityKey: "03abc",
-		TXID:              "deadbeef",
+// TestPaymentFromContextAbsent verifies contexts without a usable payment report none.
+func TestPaymentFromContextAbsent(t *testing.T) {
+	t.Parallel()
+
+	type otherKey struct{}
+
+	tests := []struct {
+		name string
+		ctx  func(context.Context) context.Context
+	}{
+		{name: "no value", ctx: func(ctx context.Context) context.Context { return ctx }},
+		{name: "nil result", ctx: func(ctx context.Context) context.Context { return pay402.NewContext(ctx, nil) }},
+		{name: "unrelated value", ctx: func(ctx context.Context) context.Context {
+			return context.WithValue(ctx, otherKey{}, &pay402.PaymentResult{})
+		}},
 	}
-	ctx := contextWithPayment(context.Background(), want, 100)
 
-	got, price, ok := PaymentFromContext(ctx)
-	assert.True(t, ok)
-	assert.Equal(t, want, got)
-	assert.Equal(t, 100, price)
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := pay402.PaymentFromContext(tt.ctx(t.Context()))
 
-func TestPaymentFromContext_DoesNotLeakToParent(t *testing.T) {
-	parent := context.Background()
-	_ = contextWithPayment(parent, &PaymentResult{TXID: "abc"}, 50)
-
-	_, _, ok := PaymentFromContext(parent)
-	assert.False(t, ok, "parent context should not be affected")
-}
-
-func TestPaymentFromContext_ChildInheritsFromParent(t *testing.T) {
-	result := &PaymentResult{TXID: "abc", SatoshisPaid: 50}
-	ctx := contextWithPayment(context.Background(), result, 50)
-	child := context.WithValue(ctx, struct{ k string }{"other"}, "val")
-
-	got, price, ok := PaymentFromContext(child)
-	assert.True(t, ok)
-	assert.Equal(t, result, got)
-	assert.Equal(t, 50, price)
+			assert.False(t, ok)
+			assert.Nil(t, got)
+		})
+	}
 }

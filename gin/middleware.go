@@ -1,139 +1,75 @@
-// Package pay402gin provides BRC-121 payment middleware for the Gin web framework.
-//
-// Usage:
-//
-//	import pay402gin "github.com/bsv-blockchain/go-402-pay/gin"
-//
-//	r.Use(pay402gin.PaymentMiddleware(pay402gin.Options{
-//	    Wallet:         myWallet,
-//	    CalculatePrice: func(path string) int { return 100 },
-//	}))
-//
-//	r.GET("/paid", func(c *gin.Context) {
-//	    result, price, ok := pay402gin.PaymentFromContext(c)
-//	    // ...
-//	})
 package pay402gin
 
 import (
-	"context"
-	"log/slog"
 	"net/http"
 	"strconv"
 
-	pay402 "github.com/bsv-blockchain/go-402-pay"
-	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/gin-gonic/gin"
+
+	pay402 "github.com/bsv-blockchain/go-402-pay"
 )
 
-// paymentContextKey is the key used to store the payment value in gin.Context.
-const paymentContextKey = "pay402_payment"
-
-type contextValue struct {
-	result *pay402.PaymentResult
-	price  int
-}
-
-// Options configures the Gin payment middleware.
-type Options struct {
-	// Wallet is the server's wallet instance.
-	Wallet wallet.Interface
-	// CalculatePrice returns the price in satoshis for a request path.
-	// Return 0 to allow the request through without payment.
-	CalculatePrice func(path string) int
-	// PaymentWindowMs overrides the default timestamp freshness window.
-	// Defaults to pay402.DefaultPaymentWindowMs (30 seconds).
-	PaymentWindowMs int
-	// Logger is used for payment accept/reject log lines.
-	// Defaults to slog.Default().
-	Logger *slog.Logger
-}
-
-// PaymentMiddleware returns a Gin handler function that enforces BRC-121 payment
-// on requests where CalculatePrice returns a non-zero value.
-func PaymentMiddleware(opts Options) gin.HandlerFunc {
-	log := opts.Logger
-	if log == nil {
-		log = slog.Default()
+// Middleware returns a Gin handler that enforces BRC-121 payments with pw.
+//
+// This function performs the following steps for each request:
+// - Evaluates the request path and payment headers with pw
+// - Free: calls the next handler
+// - Paid: stores the payment in the request context and calls the next handler
+// - Payment required: aborts with 402 and the x-bsv-sats and x-bsv-server headers
+// - Error: records the error with c.Error and aborts with 500
+//
+// Parameters:
+// - pw: the paywall that prices and validates requests; must not be nil
+//
+// Returns:
+// - gin.HandlerFunc: middleware for gin.Engine.Use or a route group
+//
+// Notes:
+// - Middleware panics if pw is nil, since that is a programming error caught at startup.
+func Middleware(pw *pay402.Paywall) gin.HandlerFunc {
+	if pw == nil {
+		panic("pay402gin: Middleware requires a non-nil *pay402.Paywall")
 	}
-	windowMs := opts.PaymentWindowMs
-	if windowMs <= 0 {
-		windowMs = pay402.DefaultPaymentWindowMs
-	}
-
-	var identityKey string
 
 	return func(c *gin.Context) {
-		ctx := context.Background()
+		ctx := c.Request.Context()
+		d := pw.Evaluate(ctx, c.Request.URL.Path, pay402.HeadersFromRequest(c.Request))
 
-		// Lazy identity key fetch
-		if identityKey == "" {
-			res, err := opts.Wallet.GetPublicKey(ctx, wallet.GetPublicKeyArgs{IdentityKey: true}, "")
-			if err != nil {
-				log.ErrorContext(ctx, "Failed to get server identity key", "err", err)
-				c.AbortWithStatus(http.StatusInternalServerError)
-				return
-			}
-			identityKey = res.PublicKey.ToDERHex()
-		}
-
-		price := opts.CalculatePrice(c.Request.URL.Path)
-		if price == 0 {
+		switch d.Outcome {
+		case pay402.OutcomeFree:
 			c.Next()
+
 			return
-		}
+		case pay402.OutcomePaid:
+			c.Request = c.Request.WithContext(pay402.NewContext(ctx, d.Result))
+			c.Next()
 
-		if c.GetHeader(pay402.HeaderBeef) == "" {
-			send402Gin(c, identityKey, price)
 			return
-		}
+		case pay402.OutcomePaymentRequired:
+			c.Header(pay402.HeaderSats, strconv.FormatUint(d.Price, 10))
+			c.Header(pay402.HeaderServer, d.IdentityKey)
+			c.AbortWithStatus(http.StatusPaymentRequired)
 
-		headers := pay402.PaymentHeaders{
-			Sender: c.GetHeader(pay402.HeaderSender),
-			Beef:   c.GetHeader(pay402.HeaderBeef),
-			Nonce:  c.GetHeader(pay402.HeaderNonce),
-			Time:   c.GetHeader(pay402.HeaderTime),
-			Vout:   c.GetHeader(pay402.HeaderVout),
-		}
-
-		result, err := pay402.ValidatePaymentFromHeaders(ctx, headers, c.Request.URL.Path, opts.Wallet, price, windowMs)
-		if err != nil {
-			log.ErrorContext(ctx, "Payment rejected", "path", c.Request.URL.Path, "reason", err.Error())
-			send402Gin(c, identityKey, price)
 			return
-		}
-		if result == nil {
-			send402Gin(c, identityKey, price)
-			return
+		case pay402.OutcomeError:
 		}
 
-		log.InfoContext(ctx, "Payment accepted",
-			"path", c.Request.URL.Path,
-			"sats", price,
-			"txid", result.TXID,
-		)
+		if d.Err != nil {
+			_ = c.Error(d.Err)
+		}
 
-		c.Set(paymentContextKey, &contextValue{result: result, price: price})
-		c.Next()
+		c.AbortWithStatus(http.StatusInternalServerError)
 	}
 }
 
-// PaymentFromContext retrieves the payment result stored by PaymentMiddleware.
-// Returns (result, price, true) on success, or (nil, 0, false) if not present.
-func PaymentFromContext(c *gin.Context) (*pay402.PaymentResult, int, bool) {
-	v, exists := c.Get(paymentContextKey)
-	if !exists {
-		return nil, 0, false
-	}
-	cv, ok := v.(*contextValue)
-	if !ok || cv == nil {
-		return nil, 0, false
-	}
-	return cv.result, cv.price, true
-}
-
-func send402Gin(c *gin.Context, serverIdentityKey string, sats int) {
-	c.Header(pay402.HeaderSats, strconv.Itoa(sats))
-	c.Header(pay402.HeaderServer, serverIdentityKey)
-	c.AbortWithStatus(http.StatusPaymentRequired)
+// PaymentFromContext returns the payment Middleware accepted for this request.
+//
+// Parameters:
+// - c: the Gin context of the current request
+//
+// Returns:
+// - *pay402.PaymentResult: the accepted payment, including the price charged
+// - bool: false when the request carried no accepted payment (for example a free route)
+func PaymentFromContext(c *gin.Context) (*pay402.PaymentResult, bool) {
+	return pay402.PaymentFromContext(c.Request.Context())
 }
