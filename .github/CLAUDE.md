@@ -2,13 +2,15 @@
 
 ## 📦 Project Summary
 
-**go-402-pay** is the Go implementation of [BRC-121 Simple 402 Payments](https://brc.dev/121): HTTP server middleware and a paying client for BSV micropayments. A server answers a priced request with `402 Payment Required` plus the price and its identity key; the client builds a BRC-29 payment transaction with its wallet, attaches it as `x-bsv-*` headers, and retries; the server internalizes the payment through its own wallet and serves the content.
+**go-402-pay** is the Go implementation of [BRC-121 Simple 402 Payments](https://brc.dev/121) and the Go port of [`@bsv/402-pay`](https://github.com/bsv-blockchain/ts-402-pay). It lets an HTTP server charge satoshis per request and lets a client pay automatically, with no accounts, API keys or payment processor in between.
+
+A server answers a priced request with `402 Payment Required`, the price and its identity key. The client builds a [BRC-29](https://brc.dev/29) payment transaction with its wallet, attaches it as `x-bsv-*` headers and retries. The server internalizes the payment through its own wallet and serves the content. Replays are rejected because the server wallet refuses a transaction it has already accepted.
 
 ### Core Capabilities
-- **Framework-agnostic core**: `pay402.Paywall` prices, validates and internalizes payments once; adapters only translate requests and responses
-- **Server middleware**: `net/http` in the root package, plus Gin, Echo (v5) and Fiber (v3) adapters
-- **Paying client**: `pay402.Client` answers 402 challenges automatically, replays request bodies and caches paid `GET` responses
-- **Wire compatibility**: byte-compatible headers and key derivation with the TypeScript [`@bsv/402-pay`](https://github.com/bsv-blockchain/ts-402-pay) package
+- **One core, every framework**: `pay402.Paywall` prices, validates and internalizes payments once; the `net/http`, Gin, Echo and Fiber adapters only translate requests and responses
+- **Paying client**: `pay402.Client` answers 402 challenges, replays request bodies on the paid retry and caches paid `GET` responses
+- **Safe by default**: concurrency-safe identity-key caching, free routes that never touch the wallet, fail-closed decisions, sentinel errors for every rejection reason
+- **Wire compatible**: the same headers, key derivation and custom instructions as the TypeScript package and the [`402-extension`](https://github.com/bsv-blockchain/402-extension) browser extension
 
 ### Repository Layout & Releases
 This repository holds **four Go modules**: the root module (`github.com/bsv-blockchain/go-402-pay`, package `pay402`) and three adapter modules in `echo/`, `fiber/` and `gin/`. Each adapter `require`s a tagged root version and carries `replace github.com/bsv-blockchain/go-402-pay => ../` for local development and CI only (Go ignores `replace` in dependencies).
