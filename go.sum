@@ -1,5 +1,5 @@
-github.com/bsv-blockchain/go-sdk v1.7.12 h1:vHSCmVfRS9A37WQhB2rt1XNXxjdyxyEvezTWYrV67Xo=
-github.com/bsv-blockchain/go-sdk v1.7.12/go.mod h1:SWSL3PVX9LhH8/z4est2yq41PESE28jPS2pxA4osxaw=
+github.com/bsv-blockchain/go-sdk v1.7.13 h1:J63RvASmbc3Qw18VcWPUrcXS7EaekQlNNyE6f+ji0aY=
+github.com/bsv-blockchain/go-sdk v1.7.13/go.mod h1:9PMKJbcFWzVvA0yYXMubePuqEIwCozCjAPYTxqHCDoQ=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/mrz1836/go-whatsonchain v1.4.1 h1:mKcmJRlVrTy5oUS4BbgSXSBQoyHmbRU8wnPjGSNZ9VM=
