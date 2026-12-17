@@ -2,7 +2,7 @@
 
 ## 📦 Project Summary
 
-**go-402-pay** is the Go implementation of [BRC-121 Simple 402 Payments](https://brc.dev/121) and the Go port of [`@bsv/402-pay`](https://github.com/bsv-blockchain/ts-402-pay). It lets an HTTP server charge satoshis per request and lets a client pay automatically, with no accounts, API keys or payment processor in between.
+**go-402-pay** is the Go implementation of [BRC-121 Simple 402 Payments](https://brc.dev/121) and the Go port of [`@bsv/402-pay`](https://github.com/bsv-blockchain/402-pay). It lets an HTTP server charge satoshis per request and lets a client pay automatically, with no accounts, API keys or payment processor in between.
 
 A server answers a priced request with `402 Payment Required`, the price and its identity key. The client builds a [BRC-29](https://brc.dev/29) payment transaction with its wallet, attaches it as `x-bsv-*` headers and retries. The server internalizes the payment through its own wallet and serves the content. Replays are rejected because the server wallet refuses a transaction it has already accepted.
 

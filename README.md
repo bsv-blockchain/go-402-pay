@@ -97,7 +97,7 @@
 
 ## 📖 Overview
 
-**go-402-pay** is the Go implementation of [BRC-121 Simple 402 Payments](https://brc.dev/121) and the Go port of [`@bsv/402-pay`](https://github.com/bsv-blockchain/ts-402-pay). It lets an HTTP server charge satoshis per request and lets a client pay automatically, with no accounts, API keys or payment processor in between.
+**go-402-pay** is the Go implementation of [BRC-121 Simple 402 Payments](https://brc.dev/121) and the Go port of [`@bsv/402-pay`](https://github.com/bsv-blockchain/402-pay). It lets an HTTP server charge satoshis per request and lets a client pay automatically, with no accounts, API keys or payment processor in between.
 
 A server answers a priced request with `402 Payment Required`, the price and its identity key. The client builds a [BRC-29](https://brc.dev/29) payment transaction with its wallet, attaches it as `x-bsv-*` headers and retries. The server internalizes the payment through its own wallet and serves the content. Replays are rejected because the server wallet refuses a transaction it has already accepted.
 
@@ -227,6 +227,42 @@ app.Get("/article", func(c fiber.Ctx) error {
 The payment also travels in the request context (`c.Request.Context()`, `c.Request().Context()`, `c.Context()`), so `pay402.PaymentFromContext` works in any code that receives a `context.Context`.
 
 For other frameworks, call `Paywall.Evaluate` directly and act on the returned `Decision` (`OutcomeFree`, `OutcomePaid`, `OutcomePaymentRequired`, `OutcomeError`); the adapters are about 40 lines each and make good templates.
+
+### Server: chi and other `net/http` routers
+
+`Paywall.Middleware` is a plain `func(http.Handler) http.Handler`, the middleware type that [chi](https://go-chi.io), gorilla/mux and most `net/http` routers accept, so they need no adapter:
+
+```go
+r := chi.NewRouter()
+r.Use(pw.Middleware)
+r.Get("/article", func(w http.ResponseWriter, r *http.Request) {
+    payment, _ := pay402.PaymentFromContext(r.Context())
+    fmt.Fprintf(w, "paid in %s", payment.TXID)
+})
+```
+
+Prices are looked up by `r.URL.Path`, so routes inside mounted sub-routers are priced by their full path.
+
+### Browser clients and CORS
+
+JavaScript that calls a paid API from another origin needs a CORS policy that lets it send the payment and read the challenge:
+
+- allow the payment request headers, `pay402.PaymentHeaderNames()`
+- expose the challenge response headers, `pay402.ChallengeHeaderNames()`
+- wrap the paywall in the CORS middleware, not the other way around: a preflight `OPTIONS` request never carries a payment, so a paywall in front of CORS answers it with 402 and the browser blocks the paid retry
+
+For example, with [rs/cors](https://github.com/rs/cors):
+
+```go
+c := cors.New(cors.Options{
+    AllowedOrigins: []string{"https://app.example"},
+    AllowedHeaders: pay402.PaymentHeaderNames(),
+    ExposedHeaders: pay402.ChallengeHeaderNames(),
+})
+handler := c.Handler(pw.Middleware(mux))
+```
+
+The library sets no CORS headers itself, matching `@bsv/402-pay`, so your application's policy stays in charge.
 
 ### Client
 
@@ -417,7 +453,7 @@ This command ensures all dependencies are brought up to date in a single step, i
 
 ### Related Projects & Specifications
 
-- [`@bsv/402-pay`](https://github.com/bsv-blockchain/ts-402-pay) – TypeScript original (Express middleware and fetch wrapper)
+- [`@bsv/402-pay`](https://github.com/bsv-blockchain/402-pay) – TypeScript original (Express middleware and fetch wrapper)
 - [`402-extension`](https://github.com/bsv-blockchain/402-extension) – Chrome extension that pays 402 challenges in the browser
 - [BRC-121](https://brc.dev/121) – Simple 402 Payments
 - [BRC-29](https://brc.dev/29) – Simple authenticated BSV P2PKH payment protocol (key derivation)

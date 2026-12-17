@@ -70,3 +70,27 @@ func (h PaymentHeaders) Apply(dst http.Header) {
 func (h PaymentHeaders) Complete() bool {
 	return h.Sender != "" && h.BEEF != "" && h.Nonce != "" && h.Time != "" && h.Vout != ""
 }
+
+// PaymentHeaderNames returns the five client-to-server payment header names.
+//
+// Returns:
+// - []string: x-bsv-sender, x-bsv-beef, x-bsv-nonce, x-bsv-time and x-bsv-vout
+//
+// Notes:
+// - Add these to a CORS policy's allowed request headers so cross-origin
+// browser clients may send a payment. A fresh slice is returned on every call.
+func PaymentHeaderNames() []string {
+	return []string{HeaderSender, HeaderBeef, HeaderNonce, HeaderTime, HeaderVout}
+}
+
+// ChallengeHeaderNames returns the two server-to-client challenge header names.
+//
+// Returns:
+// - []string: x-bsv-sats and x-bsv-server
+//
+// Notes:
+// - Add these to a CORS policy's exposed headers so cross-origin browser
+// clients can read a 402 challenge. A fresh slice is returned on every call.
+func ChallengeHeaderNames() []string {
+	return []string{HeaderSats, HeaderServer}
+}

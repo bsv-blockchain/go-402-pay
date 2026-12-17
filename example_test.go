@@ -147,6 +147,57 @@ func ExampleHeadersFromRequest() {
 	// 1750000000000 0 false
 }
 
+// ExampleChallengeHeaderNames configures CORS for cross-origin browser clients.
+// The CORS layer wraps the paywall, so it answers the preflight request (which
+// never carries a payment) before the paywall prices it. Use a CORS library
+// that checks the Origin in production; this hand-written layer only shows
+// which headers to allow and expose.
+func ExampleChallengeHeaderNames() {
+	pw, err := pay402.NewPaywall(pay402.Options{
+		Wallet:         exampleWallet(),
+		CalculatePrice: func(string) uint64 { return 100 },
+	})
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	allow := strings.Join(pay402.PaymentHeaderNames(), ", ")
+	expose := strings.Join(pay402.ChallengeHeaderNames(), ", ")
+
+	cors := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "https://app.example")
+			w.Header().Set("Access-Control-Expose-Headers", expose)
+
+			if r.Method == http.MethodOptions {
+				w.Header().Set("Access-Control-Allow-Headers", allow)
+				w.WriteHeader(http.StatusNoContent)
+
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	handler := cors(pw.Middleware(http.NotFoundHandler()))
+
+	for _, method := range []string{http.MethodOptions, http.MethodGet} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), method, "/article", nil))
+		fmt.Println(method, rec.Code, rec.Header().Get("Access-Control-Expose-Headers"))
+	}
+
+	fmt.Println("allow:", allow)
+
+	// Output:
+	// OPTIONS 204 x-bsv-sats, x-bsv-server
+	// GET 402 x-bsv-sats, x-bsv-server
+	// allow: x-bsv-sender, x-bsv-beef, x-bsv-nonce, x-bsv-time, x-bsv-vout
+}
+
 // ExampleBRC29Protocol shows the key derivation protocol used for payments.
 func ExampleBRC29Protocol() {
 	p := pay402.BRC29Protocol()

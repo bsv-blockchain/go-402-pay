@@ -70,6 +70,44 @@ func TestPaymentHeadersApplyRoundTrip(t *testing.T) {
 	assert.Len(t, req.Header.Values(pay402.HeaderVout), 1, "Apply must replace, not append")
 }
 
+// TestHeaderNames verifies the CORS helper lists and that callers cannot mutate them.
+func TestHeaderNames(t *testing.T) {
+	t.Parallel()
+
+	payment := pay402.PaymentHeaderNames()
+	challenge := pay402.ChallengeHeaderNames()
+
+	assert.Equal(t, []string{
+		pay402.HeaderSender, pay402.HeaderBeef, pay402.HeaderNonce, pay402.HeaderTime, pay402.HeaderVout,
+	}, payment)
+	assert.Equal(t, []string{pay402.HeaderSats, pay402.HeaderServer}, challenge)
+
+	payment[0], challenge[0] = "mutated", "mutated"
+
+	assert.Equal(t, pay402.HeaderSender, pay402.PaymentHeaderNames()[0])
+	assert.Equal(t, pay402.HeaderSats, pay402.ChallengeHeaderNames()[0])
+}
+
+// TestPaymentHeaderNamesMatchApply verifies the CORS list covers every header Apply writes.
+func TestPaymentHeaderNamesMatchApply(t *testing.T) {
+	t.Parallel()
+
+	h := http.Header{}
+	fullHeaders().Apply(h)
+
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+
+	canonical := make([]string, 0, len(pay402.PaymentHeaderNames()))
+	for _, name := range pay402.PaymentHeaderNames() {
+		canonical = append(canonical, http.CanonicalHeaderKey(name))
+	}
+
+	assert.ElementsMatch(t, canonical, names)
+}
+
 // TestPaymentHeadersComplete verifies Complete requires every field.
 func TestPaymentHeadersComplete(t *testing.T) {
 	t.Parallel()
