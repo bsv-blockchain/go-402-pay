@@ -3,7 +3,7 @@ module github.com/bsv-blockchain/go-402-pay
 go 1.26.0
 
 require (
-	github.com/bsv-blockchain/go-sdk v1.7.13
+	github.com/bsv-blockchain/go-sdk v1.7.14
 	github.com/stretchr/testify v1.12.1
 )
 
