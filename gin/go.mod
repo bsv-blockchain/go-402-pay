@@ -4,7 +4,7 @@ go 1.26.10
 
 require (
 	github.com/bsv-blockchain/go-402-pay v0.1.0
-	github.com/bsv-blockchain/go-sdk v1.7.13
+	github.com/bsv-blockchain/go-sdk v1.7.14
 	github.com/gin-gonic/gin v1.12.0
 	github.com/stretchr/testify v1.12.1
 )
