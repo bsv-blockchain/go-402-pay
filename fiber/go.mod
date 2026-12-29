@@ -7,7 +7,7 @@ require (
 	github.com/bsv-blockchain/go-sdk v1.7.14
 	github.com/gofiber/fiber/v3 v3.8.0
 	github.com/stretchr/testify v1.12.1
-	github.com/valyala/fasthttp v1.83.0
+	github.com/valyala/fasthttp v1.84.0
 )
 
 replace github.com/bsv-blockchain/go-402-pay => ../
